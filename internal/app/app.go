@@ -20,82 +20,28 @@ import (
 )
 
 func Run(args []string, out, errout io.Writer, version string) int {
-	fs := flag.NewFlagSet("pyreportcard-cli", flag.ContinueOnError)
-	fs.SetOutput(errout)
-	root := fs.String("directory", ".", "project root")
-	cfg := fs.String("config", "", "JSON config relative to project root")
-	mode := fs.String("mode", "", "standard or typed (overrides config)")
-	python := fs.String("python", "", "tool-environment Python executable")
-	projectPython := fs.String("project-python", "", "Python with project dependencies for mypy")
-	target := fs.String("target-version", "", "target Python version, e.g. py311")
-	output := fs.String("output-dir", ".pyreportcard", "report directory relative to project root")
-	baseline := fs.String("baseline", "", "previous complete compatible report.json")
-	policy := fs.String("fail-on", "new-errors", "none, errors, new-errors, or findings")
-	threshold := fs.Float64("threshold", 0, "minimum score, 0 disables")
-	asJSON := fs.Bool("json", false, "emit JSON; exit policy still applies")
-	ver := fs.Bool("version", false, "print version")
-	if e := fs.Parse(args); e != nil {
+	opts, e := parseOptions(args, errout)
+	if e != nil {
 		if e == flag.ErrHelp {
 			return 0
 		}
 		return 2
 	}
-	if *ver {
+	if opts.ver {
 		fmt.Fprintln(out, version)
 		return 0
 	}
 	fail := func(e error) int { fmt.Fprintln(errout, e); return 2 }
-	if fs.NArg() != 0 {
-		return fail(fmt.Errorf("unexpected positional arguments"))
+	if e = opts.validate(); e != nil {
+		return fail(e)
 	}
-	if math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < 0 || *threshold > 100 {
-		return fail(fmt.Errorf("threshold must be 0..100"))
-	}
-	switch *policy {
-	case "none", "errors", "new-errors", "findings":
-	default:
-		return fail(fmt.Errorf("invalid fail-on policy"))
-	}
-	abs, e := filepath.Abs(*root)
+	abs, e := projectRoot(opts.root)
 	if e != nil {
 		return fail(e)
 	}
-	abs, e = filepath.EvalSymlinks(abs)
+	c, e := opts.loadConfig(abs)
 	if e != nil {
 		return fail(e)
-	}
-	resolve := func(p string) string {
-		if p == "" || filepath.IsAbs(p) {
-			return p
-		}
-		return filepath.Join(abs, p)
-	}
-	c, e := config.Load(resolve(*cfg))
-	if e != nil {
-		return fail(e)
-	}
-	if *mode != "" {
-		c.Mode = *mode
-	}
-	if *python != "" {
-		c.Python = *python
-	}
-	if *projectPython != "" {
-		c.ProjectPython = *projectPython
-	}
-	if *target != "" {
-		c.TargetVersion = *target
-	}
-	if e = c.Validate(); e != nil {
-		return fail(e)
-	}
-	for _, p := range []*string{&c.Python, &c.ProjectPython} {
-		if strings.ContainsAny(*p, "/\\") {
-			*p = resolve(*p)
-		}
-	}
-	for _, p := range []*string{&c.RuffConfig, &c.BanditConfig, &c.MypyConfig} {
-		*p = resolve(*p)
 	}
 	files, e := project.Discover(abs, c.Exclude)
 	if e != nil {
@@ -104,6 +50,124 @@ func Run(args []string, out, errout io.Writer, version string) int {
 	if len(files) == 0 {
 		return fail(fmt.Errorf("no Python .py source files found"))
 	}
+	r, e := analyze(abs, c, files)
+	if e != nil {
+		return fail(e)
+	}
+	prior, e := baselineFingerprints(resolvePath(abs, opts.baseline), r)
+	if e != nil {
+		return fail(e)
+	}
+	report.Finalize(abs, &r, prior)
+	outputDir := resolvePath(abs, opts.output)
+	if e = report.Write(outputDir, r); e != nil {
+		return fail(e)
+	}
+	if e = printResult(out, r, outputDir, opts.asJSON); e != nil {
+		return fail(e)
+	}
+	return policyExit(r, opts.policy, opts.threshold)
+}
+
+type cliOptions struct {
+	root          string
+	cfg           string
+	mode          string
+	python        string
+	projectPython string
+	target        string
+	output        string
+	baseline      string
+	policy        string
+	threshold     float64
+	asJSON        bool
+	ver           bool
+	positional    bool
+}
+
+func parseOptions(args []string, errout io.Writer) (cliOptions, error) {
+	var opts cliOptions
+	fs := flag.NewFlagSet("pyreportcard-cli", flag.ContinueOnError)
+	fs.SetOutput(errout)
+	fs.StringVar(&opts.root, "directory", ".", "project root")
+	fs.StringVar(&opts.cfg, "config", "", "JSON config relative to project root")
+	fs.StringVar(&opts.mode, "mode", "", "standard or typed (overrides config)")
+	fs.StringVar(&opts.python, "python", "", "tool-environment Python executable")
+	fs.StringVar(&opts.projectPython, "project-python", "", "Python with project dependencies for mypy")
+	fs.StringVar(&opts.target, "target-version", "", "target Python version, e.g. py311")
+	fs.StringVar(&opts.output, "output-dir", ".pyreportcard", "report directory relative to project root")
+	fs.StringVar(&opts.baseline, "baseline", "", "previous complete compatible report.json")
+	fs.StringVar(&opts.policy, "fail-on", "new-errors", "none, errors, new-errors, or findings")
+	fs.Float64Var(&opts.threshold, "threshold", 0, "minimum score, 0 disables")
+	fs.BoolVar(&opts.asJSON, "json", false, "emit JSON; exit policy still applies")
+	fs.BoolVar(&opts.ver, "version", false, "print version")
+	e := fs.Parse(args)
+	opts.positional = fs.NArg() != 0
+	return opts, e
+}
+
+func (opts cliOptions) validate() error {
+	if opts.positional {
+		return fmt.Errorf("unexpected positional arguments")
+	}
+	if math.IsNaN(opts.threshold) || math.IsInf(opts.threshold, 0) || opts.threshold < 0 || opts.threshold > 100 {
+		return fmt.Errorf("threshold must be 0..100")
+	}
+	switch opts.policy {
+	case "none", "errors", "new-errors", "findings":
+	default:
+		return fmt.Errorf("invalid fail-on policy")
+	}
+	return nil
+}
+
+func projectRoot(root string) (string, error) {
+	abs, e := filepath.Abs(root)
+	if e != nil {
+		return "", e
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+func resolvePath(root, path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(root, path)
+}
+
+func (opts cliOptions) loadConfig(abs string) (config.Config, error) {
+	c, e := config.Load(resolvePath(abs, opts.cfg))
+	if e != nil {
+		return config.Config{}, e
+	}
+	if opts.mode != "" {
+		c.Mode = opts.mode
+	}
+	if opts.python != "" {
+		c.Python = opts.python
+	}
+	if opts.projectPython != "" {
+		c.ProjectPython = opts.projectPython
+	}
+	if opts.target != "" {
+		c.TargetVersion = opts.target
+	}
+	if e := c.Validate(); e != nil {
+		return config.Config{}, e
+	}
+	for _, p := range []*string{&c.Python, &c.ProjectPython} {
+		if strings.ContainsAny(*p, "/\\") {
+			*p = resolvePath(abs, *p)
+		}
+	}
+	for _, p := range []*string{&c.RuffConfig, &c.BanditConfig, &c.MypyConfig} {
+		*p = resolvePath(abs, *p)
+	}
+	return c, nil
+}
+
+func analyze(abs string, c config.Config, files []string) (model.Result, error) {
 	r := model.Result{SchemaVersion: 1, ScoringVersion: 1, Mode: c.Mode, Files: len(files), Configuration: c, Checks: []model.Check{}}
 	for _, tool := range []string{"ruff-lint", "ruff-format", "bandit", "radon"} {
 		r.Checks = append(r.Checks, checker.Run(abs, files, c, tool))
@@ -115,21 +179,25 @@ func Run(args []string, out, errout io.Writer, version string) int {
 	}
 	profile, e := profileID(abs, c, r.Checks)
 	if e != nil {
-		return fail(e)
+		return model.Result{}, e
 	}
 	r.Profile = profile
+	return r, nil
+}
+
+func baselineFingerprints(path string, r model.Result) (map[string]int, error) {
 	prior := map[string]int{}
-	if *baseline != "" {
-		data, e := os.ReadFile(resolve(*baseline))
+	if path != "" {
+		data, e := os.ReadFile(path)
 		if e != nil {
-			return fail(e)
+			return nil, e
 		}
 		var old model.Result
 		if e = json.Unmarshal(data, &old); e != nil {
-			return fail(e)
+			return nil, e
 		}
 		if old.SchemaVersion != 1 || old.ScoringVersion != 1 || old.Mode != r.Mode || old.Profile != r.Profile || !old.Complete {
-			return fail(fmt.Errorf("baseline must be complete with matching profile, configuration, runtimes and tool versions"))
+			return nil, fmt.Errorf("baseline must be complete with matching profile, configuration, runtimes and tool versions")
 		}
 		for _, check := range old.Checks {
 			for _, d := range check.Diagnostics {
@@ -137,26 +205,30 @@ func Run(args []string, out, errout io.Writer, version string) int {
 			}
 		}
 	}
-	report.Finalize(abs, &r, prior)
-	if e = report.Write(resolve(*output), r); e != nil {
-		return fail(e)
-	}
-	if *asJSON {
+	return prior, nil
+}
+
+func printResult(out io.Writer, r model.Result, outputDir string, asJSON bool) error {
+	if asJSON {
 		encoder := json.NewEncoder(out)
 		encoder.SetIndent("", "  ")
-		if e = encoder.Encode(r); e != nil {
-			return fail(e)
+		if e := encoder.Encode(r); e != nil {
+			return e
 		}
 	} else {
-		fmt.Fprintf(out, "Python Report Card: %s (%s, %s)\nReports: %s\n", r.Grade, r.Mode, r.Status, resolve(*output))
+		fmt.Fprintf(out, "Python Report Card: %s (%s, %s)\nReports: %s\n", r.Grade, r.Mode, r.Status, outputDir)
 	}
+	return nil
+}
+
+func policyExit(r model.Result, policy string, threshold float64) int {
 	if !r.Complete {
 		return 2
 	}
-	violated := *threshold > 0 && r.Score != nil && *r.Score < *threshold
+	violated := threshold > 0 && r.Score != nil && *r.Score < threshold
 	for _, check := range r.Checks {
 		for _, d := range check.Diagnostics {
-			if *policy == "findings" || *policy == "errors" && d.Severity == "error" || *policy == "new-errors" && d.Severity == "error" && d.New {
+			if policy == "findings" || policy == "errors" && d.Severity == "error" || policy == "new-errors" && d.Severity == "error" && d.New {
 				violated = true
 			}
 		}
