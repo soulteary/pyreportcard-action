@@ -79,7 +79,7 @@ Mode and target-version Action inputs override the JSON configuration. See
 
 ## CLI
 
-Build with Go 1.23+, or download a release binary. Install the validated tools in
+Build with Go 1.27.4+, or download a release binary. Install the validated tools in
 a virtual environment, not into your global Python:
 
 ```sh
