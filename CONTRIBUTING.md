@@ -1,6 +1,6 @@
 # Contributing
 
-Use Go 1.23+ and Python 3.11+. Create a virtual environment and install
+Use Go 1.27.4+ and Python 3.11+. Create a virtual environment and install
 `scripts/tool-requirements.txt`, then run `make test` and
 `TOOL_PYTHON=/absolute/path/to/python make integration`.
 
