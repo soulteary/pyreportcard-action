@@ -173,3 +173,13 @@ func TestProfileFailuresAndExternalConfiguration(t *testing.T) {
 	}
 
 }
+
+func TestCLIReportsMissingAnalyzerConfiguration(t *testing.T) {
+	root, args := appFixture(t)
+	fixtureWrite(t, root, "report-config.json", `{"ruff_config":"missing-ruff.toml"}`)
+	var errs bytes.Buffer
+	code := Run(append(args, "--config", "report-config.json"), io.Discard, &errs, "test")
+	if code != 2 || !strings.Contains(errs.String(), "missing-ruff.toml") {
+		t.Fatalf("missing analyzer configuration: exit=%d, stderr=%q", code, errs.String())
+	}
+}
