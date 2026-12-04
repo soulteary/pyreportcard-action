@@ -44,15 +44,7 @@ func Finalize(root string, r *model.Result, prior map[string]int) {
 				continue
 			}
 			seen[key] = true
-			context := ""
-			if data, e := os.ReadFile(filepath.Join(root, d.File)); e == nil {
-				lines := strings.Split(string(data), "\n")
-				if d.Line > 0 && d.Line <= len(lines) {
-					context = strings.Join(strings.Fields(lines[d.Line-1]), " ")
-				}
-			}
-			sum := sha256.Sum256([]byte(strings.Join([]string{d.Tool, d.Rule, d.Severity, d.ToolSeverity, d.Confidence, d.File, d.Message, context}, "\x00")))
-			d.Fingerprint = fmt.Sprintf("%x", sum[:])
+			d.Fingerprint = diagnosticFingerprint(root, d)
 			d.New = true
 			if prior[d.Fingerprint] > 0 {
 				d.New = false
@@ -68,6 +60,22 @@ func Finalize(root string, r *model.Result, prior map[string]int) {
 	if !r.Complete {
 		return
 	}
+	scoreReport(r)
+}
+
+func diagnosticFingerprint(root string, d model.Diagnostic) string {
+	context := ""
+	if data, e := os.ReadFile(filepath.Join(root, d.File)); e == nil {
+		lines := strings.Split(string(data), "\n")
+		if d.Line > 0 && d.Line <= len(lines) {
+			context = strings.Join(strings.Fields(lines[d.Line-1]), " ")
+		}
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{d.Tool, d.Rule, d.Severity, d.ToolSeverity, d.Confidence, d.File, d.Message, context}, "\x00")))
+	return fmt.Sprintf("%x", sum[:])
+}
+
+func scoreReport(r *model.Result) {
 	score := 100.0
 	r.Status = "passed"
 	for _, c := range r.Checks {
