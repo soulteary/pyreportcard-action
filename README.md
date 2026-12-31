@@ -79,7 +79,7 @@ Mode and target-version Action inputs override the JSON configuration. See
 
 ## CLI
 
-Build with Go 1.27.4+, or download a release binary. Install the validated tools in
+Build with Go 1.27.5+, or download a release binary. Install the validated tools in
 a virtual environment, not into your global Python:
 
 ```sh
@@ -93,7 +93,7 @@ pyreportcard-cli --python .venv-tools/bin/python --json
 ```
 
 The requirements file is in this repository; when using a downloaded CLI without
-a checkout, install `ruff==0.17.6 bandit==1.9.4 radon==6.0.1 mypy==1.20.2` into your
+a checkout, install `ruff==0.17.8 bandit==1.9.4 radon==6.0.1 mypy==1.20.2` into your
 tool environment. These are tested versions, not claims about the latest releases.
 Transitive dependencies are resolved by pip; full dependency locking is the
 caller's responsibility. Reports record analyzer and Python runtime versions.
